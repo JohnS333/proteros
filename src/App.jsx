@@ -17,6 +17,9 @@ const rows = [
 
 const MAX_COORDINATE = 49
 const GRID_SIZE = MAX_COORDINATE + 1
+// Approximate the texture's band edges in the matrix's 50-unit space.
+const ELLIPSE_VERTICAL_RADII = [10, 15, 20, 29, 37, 43, 50, 55]
+const ELLIPSE_ASPECT_RATIO = 1.5
 
 const COMPLETION_CATEGORY_ORDER = [
   { row: 0, column: 0, label: 'Urgent × Must do' },
@@ -26,16 +29,6 @@ const COMPLETION_CATEGORY_ORDER = [
   { row: 1, column: 1, label: 'Not urgent × Should do' },
   { row: 1, column: 2, label: "Not urgent × It'd be nice" },
 ]
-
-// Tunable coefficients for the "Urgent × Must do" elliptical band order.
-// They make (X=38, Y=3) and (X=7, Y=16) equal:
-// 31*urgency(46) + 13*importance(11) =
-// 31*urgency(33) + 13*importance(42)
-const URGENT_MUST_PRIORITY = {
-  urgencyWeight: 31,
-  importanceWeight: 13,
-  bandCount: 8,
-}
 
 const emptyTask = {
   title: '',
@@ -148,29 +141,18 @@ function taskY(task, now) {
   return Number.isInteger(task.y) ? task.y : 25
 }
 
-function urgentMustPriority(task) {
-  const x = Math.max(0, Math.min(MAX_COORDINATE, Number(task.x) || 25))
-  const y = Math.max(0, Math.min(MAX_COORDINATE, taskY(task, new Date())))
-  const importance = MAX_COORDINATE - x
-  const urgency = MAX_COORDINATE - y
+function urgentMustPriority(task, now) {
+  const { x, y } = taskCoordinate(task, now)
+  const dx = GRID_SIZE - Math.max(0, Math.min(MAX_COORDINATE, x))
+  const dy = GRID_SIZE - Math.max(0, Math.min(MAX_COORDINATE, y))
+  const radius = Math.hypot(dx / ELLIPSE_ASPECT_RATIO, dy)
+  const nextGuide = ELLIPSE_VERTICAL_RADII.findIndex((guide) => guide > radius)
+  const band = nextGuide === -1 ? ELLIPSE_VERTICAL_RADII.length : nextGuide
+  const innerGuide = ELLIPSE_VERTICAL_RADII[band - 1] ?? 0
 
-  return (
-    URGENT_MUST_PRIORITY.urgencyWeight * urgency +
-    URGENT_MUST_PRIORITY.importanceWeight * importance
-  )
-}
-
-function urgencyImportanceBand(task) {
-  const score = urgentMustPriority(task)
-  const maximum = (
-    URGENT_MUST_PRIORITY.urgencyWeight +
-    URGENT_MUST_PRIORITY.importanceWeight
-  ) * MAX_COORDINATE
-  const index = Math.min(
-    URGENT_MUST_PRIORITY.bandCount - 1,
-    Math.floor((score / maximum) * URGENT_MUST_PRIORITY.bandCount),
-  )
-  return URGENT_MUST_PRIORITY.bandCount - index
+  // Measure from the inner guide along the ray from the center to the task.
+  const distance = Math.hypot(dx, dy) * (1 - innerGuide / radius)
+  return { band, distance }
 }
 
 function taskCoordinate(task, now) {
@@ -309,25 +291,18 @@ function App() {
       )
 
       if (category.row === 0 && category.column === 0) {
-        const sorted = [...categoryTasks].sort((a, b) => {
-          const priorityDifference = urgentMustPriority(b) - urgentMustPriority(a)
-          if (priorityDifference !== 0) return priorityDifference
-
-          const aCoordinates = taskCoordinate(a, new Date(currentTime))
-          const bCoordinates = taskCoordinate(b, new Date(currentTime))
-          const ellipticDifference =
-            (aCoordinates.x / MAX_COORDINATE) ** 2 +
-            (aCoordinates.y / MAX_COORDINATE) ** 2 -
-            ((bCoordinates.x / MAX_COORDINATE) ** 2 +
-              (bCoordinates.y / MAX_COORDINATE) ** 2)
-          if (ellipticDifference !== 0) return ellipticDifference
-          return String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
-        })
+        const sorted = categoryTasks
+          .map((task) => ({ task, ...urgentMustPriority(task, currentTime) }))
+          .sort((a, b) => (
+            b.band - a.band ||
+            b.distance - a.distance ||
+            String(a.task.createdAt || '').localeCompare(String(b.task.createdAt || ''))
+          ))
 
         const bandedTasks = []
         let previousBand = null
-        sorted.forEach((task) => {
-          const band = urgencyImportanceBand(task)
+        sorted.forEach(({ task, band: bandIndex }) => {
+          const band = ELLIPSE_VERTICAL_RADII.length + 1 - bandIndex
           if (band !== previousBand) {
             bandedTasks.push({ type: 'separator', band, key: `band-${band}-${category.label}` })
             previousBand = band
@@ -670,6 +645,24 @@ function App() {
                             : undefined}
                           onDoubleClick={(event) => openCaptureModal(event, rowIndex, columnIndex)}
                         >
+                          {rowIndex === 0 && columnIndex === 0 && (
+                            <svg
+                              className="matrix-ellipse-guides"
+                              viewBox={`0 0 ${GRID_SIZE} ${GRID_SIZE}`}
+                              aria-hidden="true"
+                            >
+                              {ELLIPSE_VERTICAL_RADII.map((radius) => (
+                                <ellipse
+                                  key={radius}
+                                  cx={GRID_SIZE}
+                                  cy={GRID_SIZE}
+                                  rx={radius * ELLIPSE_ASPECT_RATIO}
+                                  ry={radius}
+                                  vectorEffect="non-scaling-stroke"
+                                />
+                              ))}
+                            </svg>
+                          )}
                           {cellTasks.map((task) => (
                             <div key={task.id}>
                               <span

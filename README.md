@@ -20,6 +20,12 @@ The due date is stored on the task as an ISO timestamp. A task created by double
 
 After creation, an urgent task's displayed Y position is calculated from its due date and the current time rather than remaining fixed. The dashboard refreshes this calculation every minute, so tasks move upward as their deadlines approach. Overdue tasks clamp to the top (`Y=0`), and tasks more than 30 days away clamp to the bottom (`Y=49`). Dragging an urgent task changes both its Y coordinate and due date; editing the due date likewise changes its displayed Y position when the task is saved. The X coordinate and importance-column behavior are independent of this time calculation. Tasks in the non-urgent row retain their manually positioned Y coordinate.
 
+## Top-left ellipse guides
+
+The Urgent × Must do cell has eight elliptical guide lines layered over its matrix texture. The guides share the bottom-right corner `(50, 50)` as their center in the 50-unit drawing space. Each ellipse has a horizontal radius 1.5 times its vertical radius. The vertical radii are `10, 15, 20, 29, 37, 43, 50, 55`, chosen to approximate the texture’s band edges. Each guide follows `((x - 50) / rx)^2 + ((y - 50) / ry)^2 = 1` and is clipped to the cell.
+
+The Task completion order uses those same eight guides as boundaries for nine priority bands in this cell. A task on a guide belongs to the band outside that guide. Outer bands come first. Within a band, tasks farther from its inner guide come first, with distance measured along the ray from the bottom-right corner through the task. In the innermost band, distance is measured from the corner itself. Creation time breaks ties, with older tasks first. The ranking uses the current due-date-derived Y coordinate and refreshes every minute.
+
 ## Frontend data flow
 
 The application keeps task records in React state, derives the matrix and priority views from those records, and persists the state to browser `localStorage`.

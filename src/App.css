@@ -220,6 +220,17 @@ select option { background: #15292a; }
   background-repeat: repeat, repeat, no-repeat;
   image-rendering: pixelated;
 }
+.matrix-ellipse-guides {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+  fill: none;
+  stroke: rgba(255, 207, 126, .62);
+  stroke-width: 1;
+}
 .urgency-timescale {
   position: absolute;
   inset: 0 10px 0 0;
