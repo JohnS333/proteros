@@ -12,11 +12,15 @@ const columns = [
 
 const rows = [
   { name: 'Urgent', timeframes: ['1 Day', '1 Wk', '2 Wk', '3 Wk', '1 Mth'] },
-  { name: 'Not urgent', timeframes: [] },
+  { name: 'Not urgent', timeframes: ['2 Mth', '3 Mth', '4 Mth', '5 Mth'] },
 ]
 
 const MAX_COORDINATE = 49
 const GRID_SIZE = MAX_COORDINATE + 1
+const MONTH_DAYS = 30
+const TIMELINE_DAYS = 5 * MONTH_DAYS
+const HOUR_MS = 60 * 60 * 1000
+const DAY_MS = 24 * HOUR_MS
 // Approximate the texture's band edges in the matrix's 50-unit space.
 const ELLIPSE_VERTICAL_RADII = [10, 15, 20, 29, 37, 43, 50, 55]
 const ELLIPSE_ASPECT_RATIO = 1.5
@@ -92,14 +96,22 @@ function formatDateTimeLocal(value) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
-function dueDateFromY(y, now = new Date()) {
+function dueDateFromY(row, y, now = new Date()) {
   const coordinate = Math.max(0, Math.min(MAX_COORDINATE, Number(y) || 0))
+  const date = new Date(now)
+
+  if (row === 1) {
+    const days = MONTH_DAYS + Math.max(1, Math.round(
+      (coordinate / MAX_COORDINATE) * (TIMELINE_DAYS - MONTH_DAYS),
+    ))
+    date.setHours(0, 0, 0, 0)
+    date.setDate(date.getDate() + days)
+    return date.toISOString()
+  }
 
   if (coordinate <= 10) {
-    const date = new Date(now)
     date.setMinutes(0, 0, 0)
-    date.setHours(date.getHours() + Math.round((coordinate / 10) * 24))
-    return date.toISOString()
+    return new Date(date.getTime() + Math.round((coordinate / 10) * 24) * HOUR_MS).toISOString()
   }
 
   let days
@@ -113,18 +125,13 @@ function dueDateFromY(y, now = new Date()) {
     days = 21 + ((coordinate - 40) / 9) * 9
   }
 
-  const date = new Date(now)
   date.setHours(0, 0, 0, 0)
   date.setDate(date.getDate() + Math.round(days))
   return date.toISOString()
 }
 
-function yFromDueDate(value, now = new Date()) {
-  const dueDate = parseDueDate(value)
-  if (!dueDate) return 25
-
-  const nowTimestamp = now instanceof Date ? now.getTime() : now
-  const hoursUntilDue = (dueDate.getTime() - nowTimestamp) / (60 * 60 * 1000)
+function urgentYFromDueDate(dueDate, now) {
+  const hoursUntilDue = (dueDate.getTime() - now.getTime()) / HOUR_MS
   if (hoursUntilDue <= 0) return 0
   if (hoursUntilDue <= 24) return Math.round((hoursUntilDue / 24) * 10)
 
@@ -136,13 +143,22 @@ function yFromDueDate(value, now = new Date()) {
   return MAX_COORDINATE
 }
 
-function taskY(task, now) {
-  if (task.row === 0 && task.dueDate) return yFromDueDate(task.dueDate, now)
-  return Number.isInteger(task.y) ? task.y : 25
+function positionFromDueDate(dueDate, now = new Date()) {
+  // Compare local calendar dates without letting daylight saving shift a day boundary.
+  const calendarDay = (date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / DAY_MS
+  const calendarDaysUntilDue = calendarDay(dueDate) - calendarDay(now)
+  if (calendarDaysUntilDue <= MONTH_DAYS) {
+    return { row: 0, y: urgentYFromDueDate(dueDate, now) }
+  }
+
+  const y = Math.round(
+    ((calendarDaysUntilDue - MONTH_DAYS) / (TIMELINE_DAYS - MONTH_DAYS)) * MAX_COORDINATE,
+  )
+  return { row: 1, y: Math.min(MAX_COORDINATE, y) }
 }
 
-function urgentMustPriority(task, now) {
-  const { x, y } = taskCoordinate(task, now)
+function urgentMustPriority(task) {
+  const { x, y } = task
   const dx = GRID_SIZE - Math.max(0, Math.min(MAX_COORDINATE, x))
   const dy = GRID_SIZE - Math.max(0, Math.min(MAX_COORDINATE, y))
   const radius = Math.hypot(dx / ELLIPSE_ASPECT_RATIO, dy)
@@ -155,10 +171,11 @@ function urgentMustPriority(task, now) {
   return { band, distance }
 }
 
-function taskCoordinate(task, now) {
+function positionTask(task, now) {
   return {
+    ...task,
     x: Number.isInteger(task.x) ? task.x : 25,
-    y: taskY(task, now),
+    ...positionFromDueDate(parseDueDate(task.dueDate), now),
   }
 }
 
@@ -221,14 +238,9 @@ function normalizeImportedTask(task, usedIds) {
   if (usedIds.has(id)) id = createId()
   usedIds.add(id)
 
-  const dueDateValue = typeof task.dueDate === 'string'
-    ? new Date(task.dueDate)
-    : null
-  const dueDate = dueDateValue && !Number.isNaN(dueDateValue.getTime())
-    ? dueDateValue.toISOString()
-    : row === 0
-      ? dueDateFromY(y)
-      : ''
+  const now = new Date()
+  const dueDate = (typeof task.dueDate === 'string' ? parseDueDate(task.dueDate) : null)?.toISOString()
+    ?? dueDateFromY(row, y, now)
 
   const createdAtValue = typeof task.createdAt === 'string'
     ? new Date(task.createdAt)
@@ -239,10 +251,9 @@ function normalizeImportedTask(task, usedIds) {
     title: task.title.trim(),
     notes: typeof task.notes === 'string' ? task.notes : '',
     dueDate,
-    row,
+    ...positionFromDueDate(parseDueDate(dueDate), now),
     column,
     x,
-    y: row === 0 ? yFromDueDate(dueDate) : y,
     color: /^#[0-9a-f]{6}$/i.test(task.color || '') ? task.color : '#78d5ff',
     createdAt: createdAtValue && !Number.isNaN(createdAtValue.getTime())
       ? createdAtValue.toISOString()
@@ -254,7 +265,11 @@ function App() {
   const [tasks, setTasks] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]')
-      return Array.isArray(saved) ? saved : []
+      if (!Array.isArray(saved)) return []
+      const now = new Date()
+      return saved.filter((task) => task && typeof task === 'object').map((task) => parseDueDate(task.dueDate)
+        ? task
+        : { ...task, dueDate: dueDateFromY(task.row, task.y ?? 25, now) })
     } catch {
       return []
     }
@@ -279,20 +294,24 @@ function App() {
     return () => clearInterval(interval)
   }, [])
 
-  const urgentCount = useMemo(
-    () => tasks.filter((task) => task.row === 0).length,
-    [tasks],
+  const positionedTasks = useMemo(
+    () => {
+      const now = new Date(currentTime)
+      return tasks.map((task) => positionTask(task, now))
+    },
+    [tasks, currentTime],
   )
+  const urgentCount = positionedTasks.filter((task) => task.row === 0).length
 
   const completionSections = useMemo(() => {
     return COMPLETION_CATEGORY_ORDER.map((category) => {
-      const categoryTasks = tasks.filter(
+      const categoryTasks = positionedTasks.filter(
         (task) => task.row === category.row && task.column === category.column,
       )
 
       if (category.row === 0 && category.column === 0) {
         const sorted = categoryTasks
-          .map((task) => ({ task, ...urgentMustPriority(task, currentTime) }))
+          .map((task) => ({ task, ...urgentMustPriority(task) }))
           .sort((a, b) => (
             b.band - a.band ||
             b.distance - a.distance ||
@@ -313,11 +332,9 @@ function App() {
       }
 
       const sorted = [...categoryTasks].sort((a, b) => {
-        const aCoordinates = taskCoordinate(a, new Date(currentTime))
-        const bCoordinates = taskCoordinate(b, new Date(currentTime))
-        const urgencyDifference = bCoordinates.y - aCoordinates.y
+        const urgencyDifference = b.y - a.y
         if (category.row === 1) {
-          const importanceDifference = bCoordinates.x - aCoordinates.x
+          const importanceDifference = b.x - a.x
           if (category.column === 0 && importanceDifference !== 0) return -importanceDifference
         }
         if (urgencyDifference !== 0) return urgencyDifference
@@ -329,17 +346,22 @@ function App() {
         items: sorted.map((task) => ({ type: 'task', task, key: task.id })),
       }
     })
-  }, [tasks, currentTime])
+  }, [positionedTasks])
 
   function updateField(event) {
     const { name, value } = event.target
-    setForm((current) => ({
-      ...current,
-      [name]: ['column', 'row'].includes(name) ? Number(value) : value,
-      ...(name === 'dueDate' && value && current.row === 0
-        ? { y: yFromDueDate(value) }
-        : {}),
-    }))
+    setForm((current) => {
+      if (name === 'row') {
+        const row = Number(value)
+        return { ...current, row, dueDate: formatDateTimeLocal(dueDateFromY(row, current.y)) }
+      }
+      const dueDate = name === 'dueDate' ? parseDueDate(value) : null
+      return {
+        ...current,
+        [name]: name === 'column' ? Number(value) : value,
+        ...(dueDate ? positionFromDueDate(dueDate) : {}),
+      }
+    })
   }
 
   function resetForm() {
@@ -356,15 +378,15 @@ function App() {
       return
     }
 
-    const dueDate = form.dueDate
-      ? new Date(form.dueDate).toISOString()
-      : dueDateFromY(form.y)
+    const now = new Date()
+    const dueDate = parseDueDate(form.dueDate) ?? new Date(dueDateFromY(form.row, form.y, now))
     const values = {
       ...form,
-      dueDate,
-      y: form.row === 0 ? yFromDueDate(dueDate) : form.y,
+      dueDate: dueDate.toISOString(),
+      ...positionFromDueDate(dueDate, now),
       title: form.title.trim(),
     }
+    setCurrentTime(now.getTime())
 
     if (editingId) {
       setTasks((current) =>
@@ -384,11 +406,11 @@ function App() {
     setForm({
       title: task.title,
       notes: task.notes || '',
-      dueDate: formatDateTimeLocal(task.dueDate || dueDateFromY(task.y)),
+      dueDate: formatDateTimeLocal(task.dueDate),
       column: task.column,
       row: task.row,
-      x: Number.isInteger(task.x) ? task.x : 25,
-      y: taskY(task, currentTime),
+      x: task.x,
+      y: task.y,
       color: task.color || '#78d5ff',
     })
     setEditingId(task.id)
@@ -419,7 +441,7 @@ function App() {
       x,
       y,
       color: generateTaskColor(tasks),
-      dueDate: formatDateTimeLocal(dueDateFromY(y)),
+      dueDate: formatDateTimeLocal(dueDateFromY(rowIndex, y)),
     })
     setCaptureModal({ open: true, left, top, column: columnIndex, row: rowIndex, x, y })
   }
@@ -436,58 +458,65 @@ function App() {
     event.preventDefault()
     event.stopPropagation()
     const cardBounds = event.currentTarget.getBoundingClientRect()
-    activeDrag.current = {
-      id: task.id,
+    const drag = {
       offsetX: event.clientX - cardBounds.left,
       offsetY: event.clientY - cardBounds.top,
+      row: task.row,
+      y: task.y,
     }
+    activeDrag.current = drag
     setDraggingId(task.id)
 
+    const applyTaskMove = (moveEvent) => {
+      const targetCell = Array.from(document.querySelectorAll('.matrix-cell')).find((cell) => {
+        const bounds = cell.getBoundingClientRect()
+        return moveEvent.clientX >= bounds.left &&
+          moveEvent.clientX <= bounds.right &&
+          moveEvent.clientY >= bounds.top &&
+          moveEvent.clientY <= bounds.bottom
+      })
+
+      if (!targetCell) return
+
+      const bounds = targetCell.getBoundingClientRect()
+      const x = Math.max(0, Math.min(MAX_COORDINATE, Math.round(
+        ((moveEvent.clientX - drag.offsetX - bounds.left) / bounds.width) * GRID_SIZE,
+      )))
+      const y = Math.max(0, Math.min(MAX_COORDINATE, Math.round(
+        ((moveEvent.clientY - drag.offsetY - bounds.top) / bounds.height) * GRID_SIZE,
+      )))
+      const row = Number(targetCell.dataset.row)
+      const column = Number(targetCell.dataset.column)
+      const now = new Date()
+      const dueDate = row !== drag.row || y !== drag.y ? dueDateFromY(row, y, now) : null
+      drag.row = row
+      drag.y = y
+      setCurrentTime(now.getTime())
+
+      setTasks((current) =>
+        current.map((item) =>
+          item.id === task.id
+            ? { ...item, x, y, row, column, dueDate: dueDate ?? item.dueDate }
+            : item,
+        ),
+      )
+    }
+
     const moveTask = (moveEvent) => {
-      if (!activeDrag.current) return
+      if (activeDrag.current !== drag) return
       if (dragFrame.current) cancelAnimationFrame(dragFrame.current)
-
       dragFrame.current = requestAnimationFrame(() => {
-        const targetCell = Array.from(document.querySelectorAll('.matrix-cell')).find((cell) => {
-          const bounds = cell.getBoundingClientRect()
-          return moveEvent.clientX >= bounds.left &&
-            moveEvent.clientX <= bounds.right &&
-            moveEvent.clientY >= bounds.top &&
-            moveEvent.clientY <= bounds.bottom
-        })
-
-        if (!targetCell) return
-
-        const bounds = targetCell.getBoundingClientRect()
-        const drag = activeDrag.current
-        const x = Math.max(0, Math.min(49, Math.round(
-          ((moveEvent.clientX - (drag?.offsetX || 0) - bounds.left) / bounds.width) * GRID_SIZE,
-        )))
-        const y = Math.max(0, Math.min(49, Math.round(
-          ((moveEvent.clientY - (drag?.offsetY || 0) - bounds.top) / bounds.height) * GRID_SIZE,
-        )))
-        const row = Number(targetCell.dataset.row)
-        const column = Number(targetCell.dataset.column)
-
-        setTasks((current) =>
-          current.map((item) =>
-            item.id === activeDrag.current?.id
-              ? {
-                ...item,
-                x,
-                y,
-                row,
-                column,
-                dueDate: row === 0 ? dueDateFromY(y) : item.dueDate,
-              }
-              : item,
-          ),
-        )
+        dragFrame.current = null
+        applyTaskMove(moveEvent)
       })
     }
 
-    const stopTaskDrag = () => {
-      if (dragFrame.current) cancelAnimationFrame(dragFrame.current)
+    const stopTaskDrag = (stopEvent) => {
+      if (dragFrame.current) {
+        cancelAnimationFrame(dragFrame.current)
+        dragFrame.current = null
+        if (stopEvent.type === 'pointerup') applyTaskMove(stopEvent)
+      }
       activeDrag.current = null
       setDraggingId(null)
       window.removeEventListener('pointermove', moveTask)
@@ -624,16 +653,18 @@ function App() {
                   <div className="matrix-row" key={row.name}>
                     <div className="row-label">
                       <strong>{row.name}</strong>
-                      {row.timeframes.length > 0 && (
-                        <div className="urgency-timescale" aria-label="Urgency time frame">
-                          {row.timeframes.map((timeframe) => (
-                            <span key={timeframe}>{timeframe}</span>
-                          ))}
-                        </div>
-                      )}
+                      <div
+                        className="urgency-timescale"
+                        style={{ '--timeframe-count': row.timeframes.length }}
+                        aria-label="Urgency time frame"
+                      >
+                        {row.timeframes.map((timeframe) => (
+                          <span key={timeframe}>{timeframe}</span>
+                        ))}
+                      </div>
                     </div>
                     {columns.map((column, columnIndex) => {
-                      const cellTasks = tasks.filter((task) => task.row === rowIndex && task.column === columnIndex)
+                      const cellTasks = positionedTasks.filter((task) => task.row === rowIndex && task.column === columnIndex)
                       return (
                         <div
                           className={`matrix-cell cell-${rowIndex}-${columnIndex}`}
@@ -669,8 +700,8 @@ function App() {
                                 className="task-anchor"
                                 style={{
                                   '--task-color': task.color,
-                                  '--task-x': `${((Number.isInteger(task.x) ? task.x : 25) / GRID_SIZE) * 100}%`,
-                                  '--task-y': `${(taskY(task, currentTime) / GRID_SIZE) * 100}%`,
+                                  '--task-x': `${(task.x / GRID_SIZE) * 100}%`,
+                                  '--task-y': `${(task.y / GRID_SIZE) * 100}%`,
                                 }}
                                 aria-hidden="true"
                               >
@@ -679,8 +710,8 @@ function App() {
                                 className={`task-card${draggingId === task.id ? ' is-dragging' : ''}`}
                                 style={{
                                   '--task-color': task.color,
-                                  '--task-x': `${((Number.isInteger(task.x) ? task.x : 25) / GRID_SIZE) * 100}%`,
-                                  '--task-y': `${(taskY(task, currentTime) / GRID_SIZE) * 100}%`,
+                                  '--task-x': `${(task.x / GRID_SIZE) * 100}%`,
+                                  '--task-y': `${(task.y / GRID_SIZE) * 100}%`,
                                 }}
                                 onPointerDown={(event) => startTaskDrag(event, task)}
                                 onDoubleClick={(event) => event.stopPropagation()}

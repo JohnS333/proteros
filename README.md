@@ -6,7 +6,7 @@ The whole ideas is that each quadrant has a set of coordinates 50x50 that denote
 
 ## Urgency Y coordinates and due dates
 
-Each task uses a 50-point coordinate system. The Y coordinate is stored as an integer from `0` through `49`, where `0` is the top of an urgent square and `49` is the bottom. The urgent-row guide lines map to:
+Each board cell has 50 Y positions, from `0` at the top to `49` at the bottom. All three importance columns share the same timeline. The urgent-row guides mark the following windows.
 
 | Y range | Urgency window | Due-date rule |
 | --- | --- | --- |
@@ -16,9 +16,11 @@ Each task uses a 50-point coordinate system. The Y coordinate is stored as an in
 | `30-40` | Two to three weeks | The due date is midnight, with the position mapped across days 14 through 21. |
 | `40-49` | Three weeks to one month | The due date is midnight, with the position mapped across days 21 through 30. |
 
-The due date is stored on the task as an ISO timestamp. A task created by double-clicking the matrix receives a due date based on its initial Y position. Tasks in the first-day range retain an hour-level deadline; deadlines in all later ranges are set to local midnight.
+The Not urgent row spans 31 to 150 calendar days. Its guides mark 2, 3, 4, and 5 months using 30-day months.
 
-After creation, an urgent task's displayed Y position is calculated from its due date and the current time rather than remaining fixed. The dashboard refreshes this calculation every minute, so tasks move upward as their deadlines approach. Overdue tasks clamp to the top (`Y=0`), and tasks more than 30 days away clamp to the bottom (`Y=49`). Dragging an urgent task changes both its Y coordinate and due date; editing the due date likewise changes its displayed Y position when the task is saved. The X coordinate and importance-column behavior are independent of this time calculation. Tasks in the non-urgent row retain their manually positioned Y coordinate.
+Double-clicking a cell pre-fills the due date based on the row and Y position. Dragging a task vertically or changing its urgency in the editor recalculates the due date. These generated dates use hour-level precision for the first day and local midnight for later deadlines. Moving a task horizontally at the same Y position preserves its due date.
+
+The dashboard derives each task's displayed row and Y position from its due date every minute and when a date is edited. A task enters the Urgent row when its due date is within 30 calendar days. Overdue tasks appear at the top of the board, and tasks due beyond five months appear at the bottom. The due date is stored as an ISO timestamp. Existing dates are preserved. Tasks loaded or imported without a valid date receive one based on their saved row and Y position.
 
 ## Top-left ellipse guides
 
@@ -101,7 +103,7 @@ Existing task data is stored in the browser’s localStorage under proteros.eise
 
 When the task model changes:
 
-Existing JSON records are loaded unchanged; there is no migration or schema-version conversion (App.jsx:187).
+Existing JSON records use the same schema. Records missing a valid due date are assigned one when loaded.
 Missing fields generally use UI fallbacks—for example, default coordinates, notes, or color when editing/displaying tasks.
 Updated tasks retain their existing fields and receive the new values when edited (App.jsx:307).
 If the storage key or data format is deliberately changed, old data will no longer be loaded automatically.
