@@ -275,8 +275,10 @@ select option { background: #15292a; }
 .about-strip { max-width: 630px; padding: 85px 0 10px; }
 .about-strip h2 { margin-bottom: 13px; font-size: 34px; }
 .about-strip > p:last-child { color: var(--muted); line-height: 1.7; }
-footer { padding: 22px max(24px, calc((100% - 1220px) / 2)); border-top: 1px solid var(--line); color: var(--accent); font-size: 11px; letter-spacing: .16em; }
-footer span { color: var(--muted); letter-spacing: normal; }
+footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 22px max(24px, calc((100% - 1220px) / 2)); border-top: 1px solid var(--line); color: var(--accent); font-size: 11px; letter-spacing: .16em; }
+.contribute-link { display: inline-flex; align-items: center; gap: 8px; color: var(--accent); font-size: 12px; letter-spacing: normal; }
+.contribute-link:hover, .contribute-link:focus-visible { color: var(--ink); text-decoration: underline; }
+.contribute-link svg { width: 16px; height: 16px; fill: currentColor; }
 
 @media (max-width: 800px) {
   .page { width: min(100% - 28px, 620px); padding-top: 34px; }

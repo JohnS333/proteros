@@ -74,6 +74,9 @@ flowchart LR
 
 The export format is an object containing `version: 1` and the current `tasks` array. Import accepts that export format or a top-level task array. It validates and normalizes task records, replaces the React task state with valid tasks, and lets the existing `useEffect` persist the replacement to `localStorage`.
 
+## Contributing
+
+The website's **Contribute** footer link opens the project repository. [Proteros on GitHub](https://github.com/JohnS333/proteros)
 
 
 
