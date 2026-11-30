@@ -37,6 +37,7 @@ const COMPLETION_CATEGORY_ORDER = [
 const emptyTask = {
   title: '',
   notes: '',
+  completed: false,
   dueDate: '',
   column: 0,
   row: 0,
@@ -217,6 +218,12 @@ function createId() {
   return crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
 }
 
+function normalizeCompletedAt(value) {
+  if (typeof value !== 'string') return null
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? null : date.toISOString()
+}
+
 function normalizeImportedTask(task, usedIds) {
   if (!task || typeof task !== 'object' || Array.isArray(task)) return null
   if (typeof task.title !== 'string' || !task.title.trim()) return null
@@ -250,6 +257,7 @@ function normalizeImportedTask(task, usedIds) {
     id,
     title: task.title.trim(),
     notes: typeof task.notes === 'string' ? task.notes : '',
+    completedAt: normalizeCompletedAt(task.completedAt),
     dueDate,
     ...positionFromDueDate(parseDueDate(dueDate), now),
     column,
@@ -267,9 +275,11 @@ function App() {
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]')
       if (!Array.isArray(saved)) return []
       const now = new Date()
-      return saved.filter((task) => task && typeof task === 'object').map((task) => parseDueDate(task.dueDate)
-        ? task
-        : { ...task, dueDate: dueDateFromY(task.row, task.y ?? 25, now) })
+      return saved.filter((task) => task && typeof task === 'object').map((task) => ({
+        ...task,
+        dueDate: parseDueDate(task.dueDate) ? task.dueDate : dueDateFromY(task.row, task.y ?? 25, now),
+        completedAt: normalizeCompletedAt(task.completedAt),
+      }))
     } catch {
       return []
     }
@@ -297,11 +307,15 @@ function App() {
   const positionedTasks = useMemo(
     () => {
       const now = new Date(currentTime)
-      return tasks.map((task) => positionTask(task, now))
+      return tasks.filter((task) => !task.completedAt).map((task) => positionTask(task, now))
     },
     [tasks, currentTime],
   )
   const urgentCount = positionedTasks.filter((task) => task.row === 0).length
+  const completedTasks = useMemo(
+    () => tasks.filter((task) => task.completedAt).sort((a, b) => b.completedAt.localeCompare(a.completedAt)),
+    [tasks],
+  )
 
   const completionSections = useMemo(() => {
     return COMPLETION_CATEGORY_ORDER.map((category) => {
@@ -379,9 +393,13 @@ function App() {
     }
 
     const now = new Date()
-    const dueDate = parseDueDate(form.dueDate) ?? new Date(dueDateFromY(form.row, form.y, now))
+    const { completed, ...fields } = form
+    const previousTask = tasks.find((task) => task.id === editingId)
+    const dueDate = previousTask && form.dueDate === formatDateTimeLocal(previousTask.dueDate)
+      ? parseDueDate(previousTask.dueDate)
+      : parseDueDate(form.dueDate) ?? new Date(dueDateFromY(form.row, form.y, now))
     const values = {
-      ...form,
+      ...fields,
       dueDate: dueDate.toISOString(),
       ...positionFromDueDate(dueDate, now),
       title: form.title.trim(),
@@ -391,12 +409,14 @@ function App() {
     if (editingId) {
       setTasks((current) =>
         current.map((task) =>
-          task.id === editingId ? { ...task, ...values } : task,
+          task.id === editingId
+            ? { ...task, ...values, completedAt: completed ? task.completedAt ?? now.toISOString() : null }
+            : task,
         ),
       )
       setMessage('Task updated.')
     } else {
-      setTasks((current) => [...current, createTask(values)])
+      setTasks((current) => [...current, createTask({ ...values, completedAt: null })])
       setMessage('Task added to your matrix.')
     }
     resetForm()
@@ -406,6 +426,7 @@ function App() {
     setForm({
       title: task.title,
       notes: task.notes || '',
+      completed: Boolean(task.completedAt),
       dueDate: formatDateTimeLocal(task.dueDate),
       column: task.column,
       row: task.row,
@@ -777,9 +798,25 @@ function App() {
                   </section>
                 )
               })}
-              {tasks.length === 0 && <p className="completion-empty">Add a task to build your completion order.</p>}
+              {positionedTasks.length === 0 && <p className="completion-empty">No open tasks.</p>}
         </aside>
         </div>
+
+        <section className="board-panel completed-panel" aria-labelledby="completed-title">
+          <h2 id="completed-title">Completed tasks</h2>
+          {completedTasks.length === 0 ? (
+            <p className="completion-empty">No completed tasks yet.</p>
+          ) : (
+            <ul className="completed-tasks">
+              {completedTasks.map((task) => (
+                <li key={task.id}>
+                  <button type="button" className="text-button" onClick={() => editTask(task)}>{task.title}</button>
+                  <time dateTime={task.completedAt}>{new Date(task.completedAt).toLocaleDateString()}</time>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
 
         <section className="about-strip" id="about">
           <p className="eyebrow">About Proteros</p>
@@ -832,6 +869,16 @@ function App() {
               </label>
             </div>
             <p className="coordinate-readout">Coordinates: X {form.x} / Y {form.y}</p>
+            {editingId && (
+              <label className="task-completed-field">
+                <input
+                  type="checkbox"
+                  checked={form.completed}
+                  onChange={(event) => setForm({ ...form, completed: event.target.checked })}
+                />
+                Completed
+              </label>
+            )}
             <div className="form-actions">
               <button className="primary-button" type="submit">{editingId ? 'Update task' : 'Add task'}</button>
               <button className="secondary-button" type="button" onClick={resetForm}>Cancel</button>

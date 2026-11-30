@@ -32,6 +32,10 @@ The Task completion order uses those same eight guides as boundaries for nine pr
 
 The application keeps task records in React state, derives the matrix and priority views from those records, and persists the state to browser `localStorage`.
 
+To complete a task, check **Completed** in **Edit task** and select **Update task**. The matrix and **Task completion order** show only open tasks. The **Completed tasks** section below the matrix shows completion dates, newest first. Select a completed task to edit it or clear the checkbox and save to reopen it.
+
+Each task stores `completedAt` as an ISO timestamp or `null` when open. A missing or invalid completion timestamp is treated as `null` when loading saved tasks or importing JSON. The existing JSON export includes both open and completed tasks in the same `tasks` array.
+
 ```mermaid
 flowchart LR
     subgraph UI[Frontend UI]
@@ -46,7 +50,7 @@ flowchart LR
 
     subgraph Model[Task data model]
         Task[Task record]
-        Fields[Task fields include id, title, notes, dueDate, row, column, x, y, color, and createdAt]
+        Fields[Task fields include id, title, notes, dueDate, row, column, x, y, color, createdAt, and completedAt]
         State[React tasks state]
         Derived[Derived coordinates and priority order]
     end
