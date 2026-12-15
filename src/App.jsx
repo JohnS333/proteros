@@ -12,11 +12,18 @@ const columns = [
 
 const rows = [
   { name: 'Urgent', timeframes: ['1 Day', '1 Wk', '2 Wk', '3 Wk', '1 Mth'] },
-  { name: 'Not urgent', timeframes: [] },
+  { name: 'Not urgent', timeframes: ['2 Mth', '3 Mth', '4 Mth', '5 Mth'] },
 ]
 
 const MAX_COORDINATE = 49
 const GRID_SIZE = MAX_COORDINATE + 1
+const MONTH_DAYS = 30
+const TIMELINE_DAYS = 5 * MONTH_DAYS
+const HOUR_MS = 60 * 60 * 1000
+const DAY_MS = 24 * HOUR_MS
+// Approximate the texture's band edges in the matrix's 50-unit space.
+const ELLIPSE_VERTICAL_RADII = [10, 15, 20, 29, 37, 43, 50, 55]
+const ELLIPSE_ASPECT_RATIO = 1.5
 
 const COMPLETION_CATEGORY_ORDER = [
   { row: 0, column: 0, label: 'Urgent × Must do' },
@@ -27,19 +34,10 @@ const COMPLETION_CATEGORY_ORDER = [
   { row: 1, column: 2, label: "Not urgent × It'd be nice" },
 ]
 
-// Tunable coefficients for the "Urgent × Must do" elliptical band order.
-// They make (X=38, Y=3) and (X=7, Y=16) equal:
-// 31*urgency(46) + 13*importance(11) =
-// 31*urgency(33) + 13*importance(42)
-const URGENT_MUST_PRIORITY = {
-  urgencyWeight: 31,
-  importanceWeight: 13,
-  bandCount: 8,
-}
-
 const emptyTask = {
   title: '',
   notes: '',
+  completed: false,
   dueDate: '',
   column: 0,
   row: 0,
@@ -99,14 +97,22 @@ function formatDateTimeLocal(value) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
-function dueDateFromY(y, now = new Date()) {
+function dueDateFromY(row, y, now = new Date()) {
   const coordinate = Math.max(0, Math.min(MAX_COORDINATE, Number(y) || 0))
+  const date = new Date(now)
+
+  if (row === 1) {
+    const days = MONTH_DAYS + Math.max(1, Math.round(
+      (coordinate / MAX_COORDINATE) * (TIMELINE_DAYS - MONTH_DAYS),
+    ))
+    date.setHours(0, 0, 0, 0)
+    date.setDate(date.getDate() + days)
+    return date.toISOString()
+  }
 
   if (coordinate <= 10) {
-    const date = new Date(now)
     date.setMinutes(0, 0, 0)
-    date.setHours(date.getHours() + Math.round((coordinate / 10) * 24))
-    return date.toISOString()
+    return new Date(date.getTime() + Math.round((coordinate / 10) * 24) * HOUR_MS).toISOString()
   }
 
   let days
@@ -120,18 +126,13 @@ function dueDateFromY(y, now = new Date()) {
     days = 21 + ((coordinate - 40) / 9) * 9
   }
 
-  const date = new Date(now)
   date.setHours(0, 0, 0, 0)
   date.setDate(date.getDate() + Math.round(days))
   return date.toISOString()
 }
 
-function yFromDueDate(value, now = new Date()) {
-  const dueDate = parseDueDate(value)
-  if (!dueDate) return 25
-
-  const nowTimestamp = now instanceof Date ? now.getTime() : now
-  const hoursUntilDue = (dueDate.getTime() - nowTimestamp) / (60 * 60 * 1000)
+function urgentYFromDueDate(dueDate, now) {
+  const hoursUntilDue = (dueDate.getTime() - now.getTime()) / HOUR_MS
   if (hoursUntilDue <= 0) return 0
   if (hoursUntilDue <= 24) return Math.round((hoursUntilDue / 24) * 10)
 
@@ -143,40 +144,39 @@ function yFromDueDate(value, now = new Date()) {
   return MAX_COORDINATE
 }
 
-function taskY(task, now) {
-  if (task.row === 0 && task.dueDate) return yFromDueDate(task.dueDate, now)
-  return Number.isInteger(task.y) ? task.y : 25
+function positionFromDueDate(dueDate, now = new Date()) {
+  // Compare local calendar dates without letting daylight saving shift a day boundary.
+  const calendarDay = (date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / DAY_MS
+  const calendarDaysUntilDue = calendarDay(dueDate) - calendarDay(now)
+  if (calendarDaysUntilDue <= MONTH_DAYS) {
+    return { row: 0, y: urgentYFromDueDate(dueDate, now) }
+  }
+
+  const y = Math.round(
+    ((calendarDaysUntilDue - MONTH_DAYS) / (TIMELINE_DAYS - MONTH_DAYS)) * MAX_COORDINATE,
+  )
+  return { row: 1, y: Math.min(MAX_COORDINATE, y) }
 }
 
 function urgentMustPriority(task) {
-  const x = Math.max(0, Math.min(MAX_COORDINATE, Number(task.x) || 25))
-  const y = Math.max(0, Math.min(MAX_COORDINATE, taskY(task, new Date())))
-  const importance = MAX_COORDINATE - x
-  const urgency = MAX_COORDINATE - y
+  const { x, y } = task
+  const dx = GRID_SIZE - Math.max(0, Math.min(MAX_COORDINATE, x))
+  const dy = GRID_SIZE - Math.max(0, Math.min(MAX_COORDINATE, y))
+  const radius = Math.hypot(dx / ELLIPSE_ASPECT_RATIO, dy)
+  const nextGuide = ELLIPSE_VERTICAL_RADII.findIndex((guide) => guide > radius)
+  const band = nextGuide === -1 ? ELLIPSE_VERTICAL_RADII.length : nextGuide
+  const innerGuide = ELLIPSE_VERTICAL_RADII[band - 1] ?? 0
 
-  return (
-    URGENT_MUST_PRIORITY.urgencyWeight * urgency +
-    URGENT_MUST_PRIORITY.importanceWeight * importance
-  )
+  // Measure from the inner guide along the ray from the center to the task.
+  const distance = Math.hypot(dx, dy) * (1 - innerGuide / radius)
+  return { band, distance }
 }
 
-function urgencyImportanceBand(task) {
-  const score = urgentMustPriority(task)
-  const maximum = (
-    URGENT_MUST_PRIORITY.urgencyWeight +
-    URGENT_MUST_PRIORITY.importanceWeight
-  ) * MAX_COORDINATE
-  const index = Math.min(
-    URGENT_MUST_PRIORITY.bandCount - 1,
-    Math.floor((score / maximum) * URGENT_MUST_PRIORITY.bandCount),
-  )
-  return URGENT_MUST_PRIORITY.bandCount - index
-}
-
-function taskCoordinate(task, now) {
+function positionTask(task, now) {
   return {
+    ...task,
     x: Number.isInteger(task.x) ? task.x : 25,
-    y: taskY(task, now),
+    ...positionFromDueDate(parseDueDate(task.dueDate), now),
   }
 }
 
@@ -218,6 +218,12 @@ function createId() {
   return crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
 }
 
+function normalizeCompletedAt(value) {
+  if (typeof value !== 'string') return null
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? null : date.toISOString()
+}
+
 function normalizeImportedTask(task, usedIds) {
   if (!task || typeof task !== 'object' || Array.isArray(task)) return null
   if (typeof task.title !== 'string' || !task.title.trim()) return null
@@ -239,14 +245,9 @@ function normalizeImportedTask(task, usedIds) {
   if (usedIds.has(id)) id = createId()
   usedIds.add(id)
 
-  const dueDateValue = typeof task.dueDate === 'string'
-    ? new Date(task.dueDate)
-    : null
-  const dueDate = dueDateValue && !Number.isNaN(dueDateValue.getTime())
-    ? dueDateValue.toISOString()
-    : row === 0
-      ? dueDateFromY(y)
-      : ''
+  const now = new Date()
+  const dueDate = (typeof task.dueDate === 'string' ? parseDueDate(task.dueDate) : null)?.toISOString()
+    ?? dueDateFromY(row, y, now)
 
   const createdAtValue = typeof task.createdAt === 'string'
     ? new Date(task.createdAt)
@@ -256,11 +257,11 @@ function normalizeImportedTask(task, usedIds) {
     id,
     title: task.title.trim(),
     notes: typeof task.notes === 'string' ? task.notes : '',
+    completedAt: normalizeCompletedAt(task.completedAt),
     dueDate,
-    row,
+    ...positionFromDueDate(parseDueDate(dueDate), now),
     column,
     x,
-    y: row === 0 ? yFromDueDate(dueDate) : y,
     color: /^#[0-9a-f]{6}$/i.test(task.color || '') ? task.color : '#78d5ff',
     createdAt: createdAtValue && !Number.isNaN(createdAtValue.getTime())
       ? createdAtValue.toISOString()
@@ -272,7 +273,13 @@ function App() {
   const [tasks, setTasks] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]')
-      return Array.isArray(saved) ? saved : []
+      if (!Array.isArray(saved)) return []
+      const now = new Date()
+      return saved.filter((task) => task && typeof task === 'object').map((task) => ({
+        ...task,
+        dueDate: parseDueDate(task.dueDate) ? task.dueDate : dueDateFromY(task.row, task.y ?? 25, now),
+        completedAt: normalizeCompletedAt(task.completedAt),
+      }))
     } catch {
       return []
     }
@@ -297,37 +304,38 @@ function App() {
     return () => clearInterval(interval)
   }, [])
 
-  const urgentCount = useMemo(
-    () => tasks.filter((task) => task.row === 0).length,
+  const positionedTasks = useMemo(
+    () => {
+      const now = new Date(currentTime)
+      return tasks.filter((task) => !task.completedAt).map((task) => positionTask(task, now))
+    },
+    [tasks, currentTime],
+  )
+  const urgentCount = positionedTasks.filter((task) => task.row === 0).length
+  const completedTasks = useMemo(
+    () => tasks.filter((task) => task.completedAt).sort((a, b) => b.completedAt.localeCompare(a.completedAt)),
     [tasks],
   )
 
   const completionSections = useMemo(() => {
     return COMPLETION_CATEGORY_ORDER.map((category) => {
-      const categoryTasks = tasks.filter(
+      const categoryTasks = positionedTasks.filter(
         (task) => task.row === category.row && task.column === category.column,
       )
 
       if (category.row === 0 && category.column === 0) {
-        const sorted = [...categoryTasks].sort((a, b) => {
-          const priorityDifference = urgentMustPriority(b) - urgentMustPriority(a)
-          if (priorityDifference !== 0) return priorityDifference
-
-          const aCoordinates = taskCoordinate(a, new Date(currentTime))
-          const bCoordinates = taskCoordinate(b, new Date(currentTime))
-          const ellipticDifference =
-            (aCoordinates.x / MAX_COORDINATE) ** 2 +
-            (aCoordinates.y / MAX_COORDINATE) ** 2 -
-            ((bCoordinates.x / MAX_COORDINATE) ** 2 +
-              (bCoordinates.y / MAX_COORDINATE) ** 2)
-          if (ellipticDifference !== 0) return ellipticDifference
-          return String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
-        })
+        const sorted = categoryTasks
+          .map((task) => ({ task, ...urgentMustPriority(task) }))
+          .sort((a, b) => (
+            b.band - a.band ||
+            b.distance - a.distance ||
+            String(a.task.createdAt || '').localeCompare(String(b.task.createdAt || ''))
+          ))
 
         const bandedTasks = []
         let previousBand = null
-        sorted.forEach((task) => {
-          const band = urgencyImportanceBand(task)
+        sorted.forEach(({ task, band: bandIndex }) => {
+          const band = ELLIPSE_VERTICAL_RADII.length + 1 - bandIndex
           if (band !== previousBand) {
             bandedTasks.push({ type: 'separator', band, key: `band-${band}-${category.label}` })
             previousBand = band
@@ -338,11 +346,9 @@ function App() {
       }
 
       const sorted = [...categoryTasks].sort((a, b) => {
-        const aCoordinates = taskCoordinate(a, new Date(currentTime))
-        const bCoordinates = taskCoordinate(b, new Date(currentTime))
-        const urgencyDifference = bCoordinates.y - aCoordinates.y
+        const urgencyDifference = b.y - a.y
         if (category.row === 1) {
-          const importanceDifference = bCoordinates.x - aCoordinates.x
+          const importanceDifference = b.x - a.x
           if (category.column === 0 && importanceDifference !== 0) return -importanceDifference
         }
         if (urgencyDifference !== 0) return urgencyDifference
@@ -354,17 +360,22 @@ function App() {
         items: sorted.map((task) => ({ type: 'task', task, key: task.id })),
       }
     })
-  }, [tasks, currentTime])
+  }, [positionedTasks])
 
   function updateField(event) {
     const { name, value } = event.target
-    setForm((current) => ({
-      ...current,
-      [name]: ['column', 'row'].includes(name) ? Number(value) : value,
-      ...(name === 'dueDate' && value && current.row === 0
-        ? { y: yFromDueDate(value) }
-        : {}),
-    }))
+    setForm((current) => {
+      if (name === 'row') {
+        const row = Number(value)
+        return { ...current, row, dueDate: formatDateTimeLocal(dueDateFromY(row, current.y)) }
+      }
+      const dueDate = name === 'dueDate' ? parseDueDate(value) : null
+      return {
+        ...current,
+        [name]: name === 'column' ? Number(value) : value,
+        ...(dueDate ? positionFromDueDate(dueDate) : {}),
+      }
+    })
   }
 
   function resetForm() {
@@ -381,25 +392,31 @@ function App() {
       return
     }
 
-    const dueDate = form.dueDate
-      ? new Date(form.dueDate).toISOString()
-      : dueDateFromY(form.y)
+    const now = new Date()
+    const { completed, ...fields } = form
+    const previousTask = tasks.find((task) => task.id === editingId)
+    const dueDate = previousTask && form.dueDate === formatDateTimeLocal(previousTask.dueDate)
+      ? parseDueDate(previousTask.dueDate)
+      : parseDueDate(form.dueDate) ?? new Date(dueDateFromY(form.row, form.y, now))
     const values = {
-      ...form,
-      dueDate,
-      y: form.row === 0 ? yFromDueDate(dueDate) : form.y,
+      ...fields,
+      dueDate: dueDate.toISOString(),
+      ...positionFromDueDate(dueDate, now),
       title: form.title.trim(),
     }
+    setCurrentTime(now.getTime())
 
     if (editingId) {
       setTasks((current) =>
         current.map((task) =>
-          task.id === editingId ? { ...task, ...values } : task,
+          task.id === editingId
+            ? { ...task, ...values, completedAt: completed ? task.completedAt ?? now.toISOString() : null }
+            : task,
         ),
       )
       setMessage('Task updated.')
     } else {
-      setTasks((current) => [...current, createTask(values)])
+      setTasks((current) => [...current, createTask({ ...values, completedAt: null })])
       setMessage('Task added to your matrix.')
     }
     resetForm()
@@ -409,11 +426,12 @@ function App() {
     setForm({
       title: task.title,
       notes: task.notes || '',
-      dueDate: formatDateTimeLocal(task.dueDate || dueDateFromY(task.y)),
+      completed: Boolean(task.completedAt),
+      dueDate: formatDateTimeLocal(task.dueDate),
       column: task.column,
       row: task.row,
-      x: Number.isInteger(task.x) ? task.x : 25,
-      y: taskY(task, currentTime),
+      x: task.x,
+      y: task.y,
       color: task.color || '#78d5ff',
     })
     setEditingId(task.id)
@@ -444,7 +462,7 @@ function App() {
       x,
       y,
       color: generateTaskColor(tasks),
-      dueDate: formatDateTimeLocal(dueDateFromY(y)),
+      dueDate: formatDateTimeLocal(dueDateFromY(rowIndex, y)),
     })
     setCaptureModal({ open: true, left, top, column: columnIndex, row: rowIndex, x, y })
   }
@@ -461,58 +479,65 @@ function App() {
     event.preventDefault()
     event.stopPropagation()
     const cardBounds = event.currentTarget.getBoundingClientRect()
-    activeDrag.current = {
-      id: task.id,
+    const drag = {
       offsetX: event.clientX - cardBounds.left,
       offsetY: event.clientY - cardBounds.top,
+      row: task.row,
+      y: task.y,
     }
+    activeDrag.current = drag
     setDraggingId(task.id)
 
+    const applyTaskMove = (moveEvent) => {
+      const targetCell = Array.from(document.querySelectorAll('.matrix-cell')).find((cell) => {
+        const bounds = cell.getBoundingClientRect()
+        return moveEvent.clientX >= bounds.left &&
+          moveEvent.clientX <= bounds.right &&
+          moveEvent.clientY >= bounds.top &&
+          moveEvent.clientY <= bounds.bottom
+      })
+
+      if (!targetCell) return
+
+      const bounds = targetCell.getBoundingClientRect()
+      const x = Math.max(0, Math.min(MAX_COORDINATE, Math.round(
+        ((moveEvent.clientX - drag.offsetX - bounds.left) / bounds.width) * GRID_SIZE,
+      )))
+      const y = Math.max(0, Math.min(MAX_COORDINATE, Math.round(
+        ((moveEvent.clientY - drag.offsetY - bounds.top) / bounds.height) * GRID_SIZE,
+      )))
+      const row = Number(targetCell.dataset.row)
+      const column = Number(targetCell.dataset.column)
+      const now = new Date()
+      const dueDate = row !== drag.row || y !== drag.y ? dueDateFromY(row, y, now) : null
+      drag.row = row
+      drag.y = y
+      setCurrentTime(now.getTime())
+
+      setTasks((current) =>
+        current.map((item) =>
+          item.id === task.id
+            ? { ...item, x, y, row, column, dueDate: dueDate ?? item.dueDate }
+            : item,
+        ),
+      )
+    }
+
     const moveTask = (moveEvent) => {
-      if (!activeDrag.current) return
+      if (activeDrag.current !== drag) return
       if (dragFrame.current) cancelAnimationFrame(dragFrame.current)
-
       dragFrame.current = requestAnimationFrame(() => {
-        const targetCell = Array.from(document.querySelectorAll('.matrix-cell')).find((cell) => {
-          const bounds = cell.getBoundingClientRect()
-          return moveEvent.clientX >= bounds.left &&
-            moveEvent.clientX <= bounds.right &&
-            moveEvent.clientY >= bounds.top &&
-            moveEvent.clientY <= bounds.bottom
-        })
-
-        if (!targetCell) return
-
-        const bounds = targetCell.getBoundingClientRect()
-        const drag = activeDrag.current
-        const x = Math.max(0, Math.min(49, Math.round(
-          ((moveEvent.clientX - (drag?.offsetX || 0) - bounds.left) / bounds.width) * GRID_SIZE,
-        )))
-        const y = Math.max(0, Math.min(49, Math.round(
-          ((moveEvent.clientY - (drag?.offsetY || 0) - bounds.top) / bounds.height) * GRID_SIZE,
-        )))
-        const row = Number(targetCell.dataset.row)
-        const column = Number(targetCell.dataset.column)
-
-        setTasks((current) =>
-          current.map((item) =>
-            item.id === activeDrag.current?.id
-              ? {
-                ...item,
-                x,
-                y,
-                row,
-                column,
-                dueDate: row === 0 ? dueDateFromY(y) : item.dueDate,
-              }
-              : item,
-          ),
-        )
+        dragFrame.current = null
+        applyTaskMove(moveEvent)
       })
     }
 
-    const stopTaskDrag = () => {
-      if (dragFrame.current) cancelAnimationFrame(dragFrame.current)
+    const stopTaskDrag = (stopEvent) => {
+      if (dragFrame.current) {
+        cancelAnimationFrame(dragFrame.current)
+        dragFrame.current = null
+        if (stopEvent.type === 'pointerup') applyTaskMove(stopEvent)
+      }
       activeDrag.current = null
       setDraggingId(null)
       window.removeEventListener('pointermove', moveTask)
@@ -649,16 +674,18 @@ function App() {
                   <div className="matrix-row" key={row.name}>
                     <div className="row-label">
                       <strong>{row.name}</strong>
-                      {row.timeframes.length > 0 && (
-                        <div className="urgency-timescale" aria-label="Urgency time frame">
-                          {row.timeframes.map((timeframe) => (
-                            <span key={timeframe}>{timeframe}</span>
-                          ))}
-                        </div>
-                      )}
+                      <div
+                        className="urgency-timescale"
+                        style={{ '--timeframe-count': row.timeframes.length }}
+                        aria-label="Urgency time frame"
+                      >
+                        {row.timeframes.map((timeframe) => (
+                          <span key={timeframe}>{timeframe}</span>
+                        ))}
+                      </div>
                     </div>
                     {columns.map((column, columnIndex) => {
-                      const cellTasks = tasks.filter((task) => task.row === rowIndex && task.column === columnIndex)
+                      const cellTasks = positionedTasks.filter((task) => task.row === rowIndex && task.column === columnIndex)
                       return (
                         <div
                           className={`matrix-cell cell-${rowIndex}-${columnIndex}`}
@@ -670,14 +697,32 @@ function App() {
                             : undefined}
                           onDoubleClick={(event) => openCaptureModal(event, rowIndex, columnIndex)}
                         >
+                          {rowIndex === 0 && columnIndex === 0 && (
+                            <svg
+                              className="matrix-ellipse-guides"
+                              viewBox={`0 0 ${GRID_SIZE} ${GRID_SIZE}`}
+                              aria-hidden="true"
+                            >
+                              {ELLIPSE_VERTICAL_RADII.map((radius) => (
+                                <ellipse
+                                  key={radius}
+                                  cx={GRID_SIZE}
+                                  cy={GRID_SIZE}
+                                  rx={radius * ELLIPSE_ASPECT_RATIO}
+                                  ry={radius}
+                                  vectorEffect="non-scaling-stroke"
+                                />
+                              ))}
+                            </svg>
+                          )}
                           {cellTasks.map((task) => (
                             <div key={task.id}>
                               <span
                                 className="task-anchor"
                                 style={{
                                   '--task-color': task.color,
-                                  '--task-x': `${((Number.isInteger(task.x) ? task.x : 25) / GRID_SIZE) * 100}%`,
-                                  '--task-y': `${(taskY(task, currentTime) / GRID_SIZE) * 100}%`,
+                                  '--task-x': `${(task.x / GRID_SIZE) * 100}%`,
+                                  '--task-y': `${(task.y / GRID_SIZE) * 100}%`,
                                 }}
                                 aria-hidden="true"
                               >
@@ -686,8 +731,8 @@ function App() {
                                 className={`task-card${draggingId === task.id ? ' is-dragging' : ''}`}
                                 style={{
                                   '--task-color': task.color,
-                                  '--task-x': `${((Number.isInteger(task.x) ? task.x : 25) / GRID_SIZE) * 100}%`,
-                                  '--task-y': `${(taskY(task, currentTime) / GRID_SIZE) * 100}%`,
+                                  '--task-x': `${(task.x / GRID_SIZE) * 100}%`,
+                                  '--task-y': `${(task.y / GRID_SIZE) * 100}%`,
                                 }}
                                 onPointerDown={(event) => startTaskDrag(event, task)}
                                 onDoubleClick={(event) => event.stopPropagation()}
@@ -753,9 +798,25 @@ function App() {
                   </section>
                 )
               })}
-              {tasks.length === 0 && <p className="completion-empty">Add a task to build your completion order.</p>}
+              {positionedTasks.length === 0 && <p className="completion-empty">No open tasks.</p>}
         </aside>
         </div>
+
+        <section className="board-panel completed-panel" aria-labelledby="completed-title">
+          <h2 id="completed-title">Completed tasks</h2>
+          {completedTasks.length === 0 ? (
+            <p className="completion-empty">No completed tasks yet.</p>
+          ) : (
+            <ul className="completed-tasks">
+              {completedTasks.map((task) => (
+                <li key={task.id}>
+                  <button type="button" className="text-button" onClick={() => editTask(task)}>{task.title}</button>
+                  <time dateTime={task.completedAt}>{new Date(task.completedAt).toLocaleDateString()}</time>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
 
         <section className="about-strip" id="about">
           <p className="eyebrow">About Proteros</p>
@@ -808,6 +869,16 @@ function App() {
               </label>
             </div>
             <p className="coordinate-readout">Coordinates: X {form.x} / Y {form.y}</p>
+            {editingId && (
+              <label className="task-completed-field">
+                <input
+                  type="checkbox"
+                  checked={form.completed}
+                  onChange={(event) => setForm({ ...form, completed: event.target.checked })}
+                />
+                Completed
+              </label>
+            )}
             <div className="form-actions">
               <button className="primary-button" type="submit">{editingId ? 'Update task' : 'Add task'}</button>
               <button className="secondary-button" type="button" onClick={resetForm}>Cancel</button>
@@ -820,7 +891,15 @@ function App() {
         </div>
       )}
 
-      <footer>PROTEROS </footer>
+      <footer>
+        PROTEROS
+        <a className="contribute-link" href="https://github.com/JohnS333/proteros">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.65 7.65 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
+          </svg>
+          Contribute
+        </a>
+      </footer>
     </div>
   )
 }
